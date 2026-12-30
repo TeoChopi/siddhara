@@ -1,0 +1,156 @@
+# Gobierno del proyecto: validación, secretos y puerta de aprobación humana.
+# Acciones fijadas por SHA (las etiquetas se pueden mover: tj-actions, marzo 2025).
+# Dependabot (.github/dependabot.yml) propone las actualizaciones de los SHA.
+name: governance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # `edited` incluye cambiar la rama de destino: lo que se ejecutó contra otra rama no vale para esta.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: governance-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.event_name != 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # `python -m` busca módulos primero en la carpeta actual, la de la PR: un `unittest.py` en la raíz
+      # sustituiría a los tests del sistema y dejaría este check en verde.
+      PYTHONSAFEPATH: "1"
+    steps:
+      - name: Solo cuentan las PR contra la rama principal
+        if: github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch
+        run: |
+          # Va el primero: lo demás se ejecutaría con los ficheros de esa rama, y GitHub guarda el resultado en el
+          # commit. En verde aquí, podría tapar un rojo de la PR que va a la rama principal.
+          echo "::error::Esta PR va contra otra rama, así que este check no se ejecuta. Cambia su destino a la rama principal y se repetirá."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Instalar jsonschema (versión fijada)
+        run: python -m pip install --disable-pip-version-check "jsonschema==4.26.0"
+      - name: Tests del sistema (validador, hooks y puerta)
+        run: python -m unittest discover -s scripts/tests -t scripts/tests
+      - name: Autocomprobación de los evals
+        run: python evals/run_evals.py --selftest
+      - name: Validar el proyecto
+        run: python scripts/aps.py validate
+      - name: Enlaces de la documentación
+        run: python scripts/aps.py links
+      - name: Validar el ejemplo
+        run: python scripts/aps.py --root examples/rafal-running validate
+      - name: Trazabilidad y exportación
+        run: |
+          python scripts/aps.py trace
+          python scripts/aps.py export
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backlog-y-trazabilidad
+          path: build/
+          retention-days: 14
+
+  secrets:
+    if: github.event_name != 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Solo cuentan las PR contra la rama principal
+        if: github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch
+        run: |
+          # Va el primero: lo demás se ejecutaría con los ficheros de esa rama, y GitHub guarda el resultado en el
+          # commit. En verde aquí, podría tapar un rojo de la PR que va a la rama principal.
+          echo "::error::Esta PR va contra otra rama, así que este check no se ejecuta. Cambia su destino a la rama principal y se repetirá."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks (binario verificado por SHA-256)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          # Las excepciones van en .gitleaks.toml, que pide aprobación; un comentario `gitleaks:allow` en el código, no.
+          # --log-opts: sin -m no mira lo que añade un commit de fusión; sin --text, un fichero que git crea binario.
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 --ignore-gitleaks-allow --log-opts="--full-history --all --text -m" .
+
+  approval-gate:
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write # solo para retirar la etiqueta de aprobación cuando llega un push nuevo
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Usar el código de la rama base (de confianza), no el de la PR
+        env:
+          BASE_REF: ${{ github.event.repository.default_branch }}
+        run: |
+          # Siempre la punta actual de la rama principal:
+          # - `pull_request.base.sha` es la de cuando se actualizó la PR. No incluye las aprobaciones, las reglas
+          #   ni los aprobadores que se hayan fusionado después.
+          # - `pull_request.base.ref` la elige quien abre la PR. En verde contra otra rama, podría cambiar de destino.
+          BASE_SHA="$(git rev-parse --verify "refs/remotes/origin/$BASE_REF^{commit}")"
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          if [ -f "$RUNNER_TEMP/base/scripts/aps.py" ]; then
+            echo "APS_TRUSTED=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+            echo "APS_CFG=$RUNNER_TEMP/base/ai-project.json" >> "$GITHUB_ENV"
+          else
+            echo "::warning::La rama base no tiene aps: se usan los scripts de la PR (solo en la primera adopción)."
+            echo "APS_TRUSTED=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+            echo "APS_CFG=$GITHUB_WORKSPACE/ai-project.json" >> "$GITHUB_ENV"
+          fi
+      - name: Detectar cambios que exigen aprobación humana
+        run: python "$APS_TRUSTED/scripts/aps.py" --root "$GITHUB_WORKSPACE" gate --base "$BASE_SHA" --json "$RUNNER_TEMP/gate.json" || true
+      - name: Verificar la aprobación humana
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python "$APS_TRUSTED/scripts/ci/approval_gate.py" "$RUNNER_TEMP/gate.json" "$APS_CFG"
+
+  dependency-review:
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Solo cuentan las PR contra la rama principal
+        if: github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch
+        run: |
+          # Va el primero: lo demás se ejecutaría con los ficheros de esa rama, y GitHub guarda el resultado en el
+          # commit. En verde aquí, podría tapar un rojo de la PR que va a la rama principal.
+          echo "::error::Esta PR va contra otra rama, así que este check no se ejecuta. Cambia su destino a la rama principal y se repetirá."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high

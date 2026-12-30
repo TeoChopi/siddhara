@@ -1,0 +1,20 @@
+# Propietarios de código. `python3 scripts/aps.py init --approver <login>` sustituye @TeoChopi.
+# Modo team: activa en la rama principal "Require review from Code Owners".
+# Modo solo: GitHub no deja aprobar tu propia PR; la aprobación es la etiqueta human-approved.
+
+*                       @TeoChopi
+
+# Guardarraíles del sistema: cualquier cambio exige revisión humana.
+/AGENTS.md              @TeoChopi
+/CLAUDE.md              @TeoChopi
+/ai-project.json        @TeoChopi
+/.claude/               @TeoChopi
+/.github/               @TeoChopi
+/schemas/               @TeoChopi
+/scripts/               @TeoChopi
+/evals/                 @TeoChopi
+/copier.yml             @TeoChopi
+
+# Documentación aprobada y backlog.
+/docs/                  @TeoChopi
+/specs/                 @TeoChopi
