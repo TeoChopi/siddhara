@@ -150,6 +150,7 @@ Algunas acciones no están prohibidas, pero el agente necesita tu «sí» para h
 |---|---|---|
 | `git push -u origin task/TASK-002` | `Publicar commits en el remoto: confirma la rama de destino.` | Si la rama es la de la tarea (`task/…`). Nunca a `main` (eso ya está prohibido) |
 | `npm install left-pad` | `Puerta de dependencias: antes de añadir un paquete verifica que existe, su antigüedad, mantenedores, descargas y licencia (los agentes inventan nombres de paquetes: slopsquatting) y justifícalo en DECISIONS.md.` | Solo después de comprobar el paquete (apartado 4.7) |
+| Editar `build.gradle.kts` | `build.gradle.kts declara las librerías del proyecto. Puerta de dependencias: …` | Mira el cambio: si no añade ni cambia ninguna librería, sí. Si lo hace, compruébala antes (apartado 4.7) |
 | `git reset --hard HEAD~1` | `Operación de git destructiva: confirma que no pierdes trabajo.` | Solo si sabes exactamente qué se va a perder |
 
 Además, Claude Code te pregunta sin dar motivo antes de abrir una PR (`gh pr create`), de llamar a la API de GitHub (`gh api`), de usar `docker` o de editar `.gitignore`. Están en la lista `ask` de `.claude/settings.json`.
@@ -228,6 +229,8 @@ flowchart LR
 
 Para encontrar la PR y tu usuario usa `gh`. Si no lo tienes, añade `--pr <URL>` y, si hay varios aprobadores, `--by <tu-usuario>`.
 
+Si la tarea es de riesgo `critical`, di además qué has comprobado tú: `aps.py approve TASK-002 --comprobado "He leído el cambio línea a línea y he probado el pago con una tarjeta de prueba"`. Sin eso, no se cierra.
+
 💡 **Por qué no lo hace solo GitHub al fusionar**: para escribir en `main` después de la fusión, un robot necesitaría saltarse la protección de la rama. Un comando tuyo, dentro de la PR, deja la misma constancia sin abrir esa puerta.
 
 💡 **Por qué la etiqueta sigue siendo a mano**: si el comando la pusiera justo después del push, el check que retira etiquetas en cada push nuevo podría quitarla en ese mismo momento. Ponerla tú, un minuto después, es además tu «lo he visto».
@@ -236,13 +239,15 @@ Para encontrar la PR y tu usuario usa `gh`. Si no lo tienes, añade `--pr <URL>`
 
 En la PR, en el panel de la derecha, **Labels** → `human-approved`.
 
-⚠️ Pon la etiqueta **después** del último commit. Si llega un commit nuevo, el check la retira solo y escribe en su registro (mensaje real):
+⚠️ Pon la etiqueta **después** del último commit y cuando `approval-gate` haya terminado. Si llega un commit nuevo, el check la retira solo y escribe en su registro (mensaje real):
 
 ```text
 Push nuevo: se retira 'human-approved'. Hay que revisar y aprobar de nuevo.
 ```
 
-**Si trabajas en equipo**, en lugar de la etiqueta, otra persona del equipo pulsa **Review changes → Approve**. Tiene que ser alguien distinto del autor de la PR, y su aprobación tiene que ser sobre el último commit. Si después esa persona solo comenta, la aprobación sigue valiendo; si pide cambios, la retira.
+Tu etiqueta solo vale para el commit en el que la pones. Por eso, entre los checks de la PR verás uno más, `approval-gate/commit-revisado`, con tu usuario: es una nota de que pusiste la etiqueta en ese commit, y se queda en verde aunque la quites. El que decide es `approval-gate`. La etiqueta también se retira si cierras la PR y la vuelves a abrir.
+
+**Si trabajas en equipo**, en lugar de la etiqueta, otra persona del equipo pulsa **Review changes → Approve**. Tiene que ser alguien distinto del autor de la PR, y su aprobación tiene que ser sobre el último commit. Si después esa persona solo comenta, la aprobación sigue valiendo; si pide cambios, la retira. Al aprobar, `approval-gate` se repite solo: tarda un momento en pasar a verde.
 
 ### 4 · Fusiona
 
@@ -290,7 +295,7 @@ Todo esto va en una rama y una PR nuevas (`spec/NNN-slug`), como la primera vez.
 
 ## 4.7 Añadir una librería nueva
 
-El agente puede **proponer** una dependencia, pero instalarla requiere tu permiso (apartado 4.4). Antes de decir que sí, comprueba en la web oficial del gestor de paquetes (npmjs.com, Maven Central, PyPI…):
+El agente puede **proponer** una dependencia, pero añadirla requiere tu permiso (apartado 4.4): al instalarla con un comando y al editar un fichero donde se declaran librerías, como `libs.versions.toml`, `build.gradle.kts`, `Package.swift` o `package.json`. La PR también lo avisa. La lista está en `ai-project.json` → `dependency_files`. Antes de decir que sí, comprueba en la web oficial del gestor de paquetes (npmjs.com, Maven Central, PyPI…):
 
 - [ ] Que el paquete **existe** y el nombre es exactamente ese.
 - [ ] Que tiene **historia**: no se publicó la semana pasada.
@@ -331,6 +336,8 @@ flowchart LR
 ```
 
 ⚠️ Empieza con una tarea cada vez. El paralelismo duplica también lo que tienes que revisar.
+
+**Los IDs no se pisan** si cada uno sube su rama pronto: `aps.py next-id`, `new-spec` y `new-task` saltan los números que ya usan las demás ramas. Solo ven las que conoce tu ordenador, así que antes ejecuta `git fetch`. Si aun así dos PR usan el mismo ID, en modo equipo lo detecta `validate`: GitHub exige que la rama esté al día con `main` antes de fusionar. En modo solo no lo exige, y lo verías en `main` después de fusionar la segunda.
 
 ---
 

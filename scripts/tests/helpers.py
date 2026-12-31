@@ -3,12 +3,33 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+from apslib import __version__  # noqa: E402
+
+
+def isolate_git() -> None:
+    """Que git no dependa de la máquina ni, sobre todo, toque el repositorio de verdad.
+
+    Al hacer commit, git da a sus hooks (y pre-commit, a estos tests) variables como GIT_DIR o GIT_INDEX_FILE. Con
+    ellas, un `git add` en un proyecto temporal prepara sus ficheros en el repositorio de quien hace el commit.
+    """
+    for name in subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True).stdout.split():
+        os.environ.pop(name, None)
+    os.environ.update(GIT_CONFIG_GLOBAL=str(Path(__file__).parent / "fixtures/gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+
+
+isolate_git()
+# Lo que cada persona tiene en su .claude y no está en el repositorio.
+PERSONAL = ("settings.local.json", "worktrees", "*.log")
 
 BASE_TASK = {
     "schema_version": 2,
@@ -45,17 +66,23 @@ def task(**overrides) -> dict:
     return t
 
 
+def default_config() -> dict:
+    """La configuración con la que nace un proyecto.
+
+    No vale el ai-project.json del repositorio: estos tests también se ejecutan en los proyectos, y cada uno lo adapta.
+    """
+    config = json.loads((Path(__file__).parent / "fixtures/ai-project.json").read_text(encoding="utf-8"))
+    return {**config, "template_version": __version__}
+
+
 class TempProject:
     """Proyecto mínimo: config, esquemas, épicas, un requisito aprobado y git opcional."""
 
     def __init__(self, git: bool = False, req_status: str = "Aprobado"):
         self.dir = Path(tempfile.mkdtemp(prefix="aps-test-"))
-        for rel in ["ai-project.json", "schemas", "scripts", ".claude"]:
-            src = REPO / rel
-            if src.is_dir():
-                shutil.copytree(src, self.dir / rel, ignore=shutil.ignore_patterns("__pycache__", "tests"))
-            else:
-                shutil.copy2(src, self.dir / rel)
+        for rel in ["schemas", "scripts", ".claude"]:
+            shutil.copytree(REPO / rel, self.dir / rel, ignore=shutil.ignore_patterns("__pycache__", "tests", *PERSONAL))
+        self.write_json("ai-project.json", default_config())
         (self.dir / "docs/06-delivery/tasks").mkdir(parents=True)
         (self.dir / "docs/02-product").mkdir(parents=True)
         self.write_json("docs/06-delivery/epics.json", {"project_id": "TEST", "epics": [{"id": "EP-001", "title": "Calendario", "status": "approved"}]})

@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 CONFIG_FILE = "ai-project.json"
 EPICS_FILE = "docs/06-delivery/epics.json"
@@ -34,7 +34,7 @@ REQ_ID_RE = re.compile(r"^(FR|NFR|BR)-[0-9]{3,}$")
 PLACEHOLDER_RE = re.compile(r"\[\.\.\.\]|\[pendiente\]|\.\.\.$")
 
 DEFAULT_CONFIG = {
-    "template_version": "2.3.2",
+    "template_version": "2.4.2",
     "project_id": "PROJECT-KEY",
     "approval": {"mode": "solo", "approvers": [], "label": "human-approved", "min_approvals": 1},
     "protected_paths": ["AGENTS.md", "CLAUDE.md", "ai-project.json", ".claude/**", ".github/**", "schemas/**", "scripts/**"],
@@ -48,6 +48,10 @@ DEFAULT_CONFIG = {
     "task_dirs": ["docs/06-delivery/tasks", "specs/*/tasks"],
     "requirement_sources": ["docs/02-product/*.md", "specs/*/spec.md"],
     "governed_docs": ["docs/**/*.md", "specs/**/*.md"],
+    "dependency_files": [
+        "**/*.versions.toml", "**/*.gradle", "**/*.gradle.kts", "**/buildSrc/**", "**/pom.xml", "**/package.json", "**/pnpm-workspace.yaml", "**/requirements*.txt", "**/requirements*.in", "**/requirements/*.txt",
+        "**/pyproject.toml", "**/setup.py", "**/Pipfile", "**/Package.swift", "**/Package.resolved", "**/Podfile", "**/Cargo.toml", "**/go.mod", "**/Gemfile", "**/composer.json", "**/pubspec.yaml",
+    ],
     "design_files": ["**/*.pen"],
     "verify": {"commands": [], "timeout_seconds": 900},
     "risk_policy": {
@@ -127,6 +131,12 @@ def match_glob(rel_path: str, pattern: str, ignore_case: bool = False) -> bool:
 
 def match_any(rel_path: str, patterns: Iterable[str], ignore_case: bool = False) -> bool:
     return any(match_glob(rel_path, p, ignore_case) for p in patterns)
+
+
+def glob_filter(patterns: Iterable[str]) -> Callable[[str], bool]:
+    """¿Coincide con alguno, sin distinguir mayúsculas? Para descartar deprisa en listas largas: puede dar de más."""
+    union = re.compile("|".join(_glob_regex(fold(p)).pattern for p in patterns) or r"(?!)", re.S)
+    return lambda rel: "\\" in rel or bool(union.match(fold(rel)))
 
 
 def is_secret_path(rel_path: str, secret_globs: Iterable[str]) -> bool:
@@ -353,12 +363,12 @@ class Project:
                 raise ConfigError(f"{CONFIG_FILE}: «{pattern}» no sirve como ruta: tiene que ser relativa a la raíz del proyecto")
             matches = sorted(self.root.glob(pattern + suffix))
             for p in matches:
-                rel = self.rel(p)
-                if any(part.startswith("_") for part in rel.split("/")):
+                # Donde está, sin seguir enlaces: `rel` da una ruta absoluta si el enlace está roto, y con ella contarían
+                # también las carpetas de fuera del proyecto.
+                inside = p.relative_to(self.root).parts
+                if any(part.startswith("_") or part in {".git", "node_modules", "build"} for part in inside):
                     continue  # specs/_template y similares
-                if any(part in {".git", "node_modules", "build"} for part in rel.split("/")):
-                    continue
-                found[rel] = p
+                found[self.rel(p)] = p
         return [found[k] for k in sorted(found)]
 
     def task_paths(self) -> List[Path]:
@@ -400,12 +410,26 @@ class Project:
         rel_path, folders = fold(rel_path), {fold(f) for f in folders}
         return any(not f or f"{rel_path}/".startswith(f"{f}/") or f"{f}/".startswith(f"{rel_path}/") for f in folders)
 
+    def is_dependency_file(self, rel_path: str) -> bool:
+        """Declara librerías: en Gradle, Swift o Python se añaden editando este fichero, sin ningún comando de instalación."""
+        return match_any(rel_path, self.dependency_globs(), ignore_case=True) and not match_glob(rel_path, "docs/00-context/material/**")
+
+    def dependency_globs(self) -> List[str]:
+        globs = self.cfg("dependency_files")
+        return DEFAULT_CONFIG["dependency_files"] if globs is None else globs
+
     def is_test_path(self, rel_path: str) -> bool:
         # Distingue mayúsculas: si no, «*Test.kt» coincidiría con Latest.kt.
         return match_any(rel_path, self.cfg("test_globs"))
 
     def is_protected(self, rel_path: str) -> bool:
-        return match_any(rel_path, list(CORE_PROTECTED) + list(self.cfg("protected_paths") or []), ignore_case=True)
+        return match_any(rel_path, self.protected_globs(), ignore_case=True)
+
+    def protected_globs(self) -> List[str]:
+        return [*CORE_PROTECTED, *(self.cfg("protected_paths") or [])]
+
+    def governed_globs(self) -> List[str]:
+        return [EPICS_FILE, *self.cfg("task_dirs"), *self.cfg("governed_docs"), *self.cfg("requirement_sources")]
 
     def is_secret(self, rel_path: str) -> bool:
         return is_secret_path(rel_path, self.cfg("secret_globs"))
