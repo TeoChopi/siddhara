@@ -77,7 +77,7 @@ backlog ─▶ needs_definition ─▶ ready* ─▶ in_progress ─▶ automate
    └──────────────┴──── blocked ◀──┴───────────┴─────────────────┴───────────────────┘
 ```
 
-`*` = solo una persona. Transiciones válidas en `scripts/apslib/transitions.py`. Cada cambio de estado va en su propio commit. Una tarea `done` no se reabre: se crea un `bug` enlazado.
+`*` = solo una persona. Transiciones válidas en `scripts/apslib/transitions.py`. Cada cambio de estado va en su propio commit. Un agente no reabre una tarea `done`: propone un `bug` enlazado. Una persona puede reabrirla, y la PR lo muestra.
 
 **Definición de ready** (la comprueba `aps validate`): requisitos existentes y aprobados, spec aprobada si la hay, dependencias en `done`, criterios verificables, plan de pruebas, `allowed_scope` concreto, sin inyección de instrucciones y `approvals` con `gate: ready`.
 
@@ -90,7 +90,7 @@ backlog ─▶ needs_definition ─▶ ready* ─▶ in_progress ─▶ automate
 | low | Cambios locales sin datos personales ni contratos | code-reviewer |
 | medium | Lógica de negocio, UI con estados, persistencia local | code-reviewer + qa |
 | high | Datos personales, autenticación, permisos, pagos, migraciones, contratos públicos | + security-reviewer |
-| critical | Seguridad o dinero en producción, borrado de datos | + revisión humana línea a línea |
+| critical | Seguridad o dinero en producción, borrado de datos | + revisión humana línea a línea, que se registra al cerrarla: `aps.py approve TASK-### --comprobado "…"` |
 
 Configurable en `ai-project.json → risk_policy`. El riesgo lo propone el planner y lo confirma la persona al pasar la tarea a `ready`.
 

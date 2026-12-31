@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aps  # noqa: E402
 from apslib import gate, gitutil  # noqa: E402
 from apslib.project import Project  # noqa: E402
-from helpers import REPO, TempProject, task  # noqa: E402
+from helpers import TempProject, task  # noqa: E402
 
 
 class GateTest(unittest.TestCase):
@@ -572,6 +572,9 @@ class OldBranchTest(unittest.TestCase):
         if gitutil.version() < gitutil.MERGE_TREE_VERSION:
             self.skipTest("git merge-tree --write-tree necesita git 2.38")
         self.p = TempProject(git=True)
+        config = json.loads(self.p.path("ai-project.json").read_text(encoding="utf-8"))
+        config["approval"]["approvers"] = ["ana"]
+        self.p.write_json("ai-project.json", config)
         self.addCleanup(self.p.cleanup)
         self.p.write(self.TEST, "class CalendarTest { @Test fun a() { assertEquals(3, total()) } }\n" * 5)
         self.p.write(self.PRD, "---\nstatus: in_review\n---\n" + self.BODY)
@@ -766,7 +769,6 @@ class RenamedTestTest(unittest.TestCase):
     def setUp(self):
         self.p = TempProject(git=True)
         self.addCleanup(self.p.cleanup)
-        self.p.write("ai-project.json", (REPO / "ai-project.json").read_text(encoding="utf-8"))  # los patrones con los que nace un proyecto
 
     def warned(self, folder, renames):
         """Nombres antiguos de los que avisa la puerta."""

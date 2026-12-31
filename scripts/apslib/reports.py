@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import csv
-import io
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from . import gitutil
-from .project import ACTIVE_STATUSES, STATUSES, Project, task_index
+from .project import ACTIVE_STATUSES, STATUSES, Project
+from .rules import lint_instructions
 
 CSV_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "＝", "＋", "－", "＠")
 BOARD_START = "<!-- aps:board:start -->"
@@ -105,11 +105,14 @@ def board_markdown(project: Project) -> str:
         "| Tarea | Estado | Riesgo | Bloqueo / nota | Rama |",
         "|---|---|---|---|---|",
     ]
+    def cell(value, size: int) -> str:  # una «|» o un salto de línea romperían la tabla
+        return " ".join(str(value or "").split())[:size].replace("|", "\\|")
+
     for t in rows:
         if t.get("status") == "done":
             continue
         note = (t.get("notes") or "").replace("|", "/").replace("\n", " ")[:80] if t.get("status") in {"blocked", "needs_definition"} else ""
-        out.append(f"| {t.get('id')} — {t.get('title', '')[:50]} | {t.get('status')} | {t.get('risk', 'medium')} | {note} | {t.get('branch') or ''} |")
+        out.append(f"| {t.get('id')} — {cell(t.get('title'), 50)} | {t.get('status')} | {t.get('risk', 'medium')} | {note} | {cell(t.get('branch'), 200)} |")
     out.append(BOARD_END)
     return "\n".join(out)
 
@@ -138,14 +141,23 @@ def _short(text: str, limit: int = 60) -> str:
     return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
 
 
+def _label(task: dict) -> str:
+    """El resumen se inyecta al abrir sesión: un título o un id con una orden no debe llegar al agente."""
+    tid, title = (" ".join(str(task.get(key, "")).split()) for key in ("id", "title"))
+    tid = "(id omitido)" if lint_instructions(tid).errors else tid
+    title = "(título omitido: parece una orden dirigida al agente)" if lint_instructions(title).errors else _short(title)
+    return f"{tid} ({task.get('status')}) {title}"
+
+
 def status_summary(project: Project, max_items: int = 8) -> str:
-    tasks = [t.data for t in project.load_tasks() if t.data]
+    # Un estado que no es un texto lo explica `aps validate`; aquí no puede dejar la sesión sin resumen.
+    tasks = [t.data for t in project.load_tasks() if t.data and isinstance(t.data.get("status"), str)]
     counts = Counter(t.get("status") for t in tasks)
     lines = ["Tareas: " + ", ".join(f"{s}={counts[s]}" for s in STATUSES if counts.get(s))]
     for label, wanted in (("En curso", ACTIVE_STATUSES), ("Bloqueadas", {"blocked"}), ("Listas", {"ready"})):
         items = [t for t in tasks if t.get("status") in wanted]
         if items:
-            lines.append(f"{label}: " + "; ".join(f"{t.get('id')} ({t.get('status')}) {_short(t.get('title', ''))}" for t in items[:max_items]))
+            lines.append(f"{label}: " + "; ".join(_label(t) for t in items[:max_items]))
     return "\n".join(lines) if tasks else "Tareas: ninguna todavía."
 
 

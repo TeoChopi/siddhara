@@ -35,6 +35,15 @@ def is_repo(root: Path) -> bool:
         return False
 
 
+def github_repos(root: Path) -> List[str]:
+    """owner/repo de cada remoto que está en GitHub, en minúsculas: en un fork, también el original."""
+    try:
+        out = git(root, "remote", "-v", check=False)
+    except FileNotFoundError:
+        return []
+    return sorted({f"{m[1]}/{m[2]}".lower() for m in re.finditer(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?(?=\s)", out)})
+
+
 def merge_base(root: Path, base: str, head: str = "HEAD") -> str:
     return git(root, "merge-base", base, head).strip()
 
@@ -109,6 +118,18 @@ def tree(root: Path, ref: str) -> Dict[str, str]:
     return {path: meta.split()[2] for meta, path in entries}
 
 
+def branch_trees(root: Path) -> List[Dict[str, str]]:
+    """El `tree` de las ramas sin fusionar que se conocen aquí: las locales y las que trajo el último `git fetch`. No usa la red.
+
+    Como mucho, las 200 con cambios más recientes: cada una es un proceso.
+    """
+    query = ["for-each-ref", "--no-merged=HEAD", "--sort=-committerdate", "--count=200", "--format=%(tree)", "refs/heads", "refs/remotes"]
+    try:
+        return [tree(root, oid) for oid in dict.fromkeys(git(root, *query, check=False).split())]
+    except (FileNotFoundError, GitError):
+        return []
+
+
 def blobs(root: Path, oids: List[str]) -> List[str]:
     """Contenido de varios objetos con un solo proceso: un `git show` por tarea tarda demasiado con cientos.
 
@@ -154,6 +175,20 @@ def current_branch(root: Path) -> str:
 
 def short_status(root: Path) -> List[str]:
     return [l for l in git(root, "status", "--porcelain", check=False).splitlines() if l.strip()]
+
+
+def files(root: Path) -> List[str]:
+    """Ficheros del proyecto, con los nuevos y sin los que git ignora. Vacío si no es un repositorio."""
+    return [f for f in git(root, "ls-files", "-z", "-co", "--exclude-standard", check=False).split("\0") if f]
+
+
+def is_ignored(root: Path, rel: str) -> bool:
+    """Lo ignora git y no está en el repositorio, como los informes de build/."""
+    try:
+        proc = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", rel], capture_output=True)
+    except OSError:
+        return False
+    return proc.returncode == 0 and not git(root, "--literal-pathspecs", "ls-files", "-z", "--", rel, check=False)
 
 
 def recent_log(root: Path, n: int = 8) -> List[str]:
